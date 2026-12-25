@@ -7,6 +7,7 @@
 * User-ID     Date      Description
 *----------------------------------------------------------------------*
 * MDAGNILAK   20200722  Program created
+* MDAGNILAK   20261225  Program seçimi, yapı türü, hedef include kontrolü
 * <userid>    yyyymmdd  <short description of the change>
 ************************************************************************
 
@@ -74,7 +75,8 @@ class lcl_main definition create private.
     class-methods copy_struct.
 
     class-methods copy_single_program
-      importing i_program type syrepid.
+      importing i_program type syrepid
+                i_target  type syrepid optional.
 
     class-methods copy_function_source.
     class-methods copy_function_with_params.
@@ -139,14 +141,17 @@ class lcl_main implementation.
 
     data lv_msg type text255.
 
-    if s_prog[] is initial.
-      message 'Seçilen programlar mevcut değil' type 'I'.
+    " Boş veya yalnızca hariç tutma içeren seçim bütün sistemi seçer
+    data(lt_range) = s_prog[].
+
+    if not line_exists( lt_range[ sign = 'I' ] ).
+      message 'En az bir program adı girin' type 'I'.
       return.
     endif.
 
     select name from trdir
       into table @data(lt_trdir)
-      where name in @s_prog
+      where name in @lt_range
       order by name.
 
     if sy-subrc <> 0.
@@ -201,9 +206,13 @@ class lcl_main implementation.
       break-point.
     endif.
 
+    data(lv_target) = cond syrepid( when i_target is initial
+                                    then i_program
+                                    else i_target ).
+
     call function 'SIW_RFC_WRITE_REPORT'
       destination p_destin
-      exporting  i_name                = i_program
+      exporting  i_name                = lv_target
                  i_tab_code            = lt_code
                  i_extension           = ''
                  i_object              = ''
@@ -233,7 +242,7 @@ class lcl_main implementation.
 
       call function 'SIW_RFC_WRITE_TEXTPOOL'
         destination p_destin
-        exporting  i_prog                = i_program
+        exporting  i_prog                = lv_target
                    i_langu               = sy-langu
                    i_tab_textpool        = lt_textpool
         importing  e_str_exception       = ls_exception
@@ -268,9 +277,34 @@ class lcl_main implementation.
 
   method copy_function_source.
 
+    data ls_target    type siw_str_funcinfo.
+    data ls_exception type siw_str_msg.
+    data lv_msg       type text255.
+
+    " Include numarası hedefte farklı olabilir; hedefteki include adı kullanılmalı
+    call function 'SIW_RFC_READ_FUNCINFO'
+      destination p_destin
+      exporting  i_funcname            = p_func
+      importing  e_str_funcinfo        = ls_target
+                 e_str_exception       = ls_exception
+      exceptions system_failure        = 1 message lv_msg
+                 communication_failure = 2 message lv_msg.
+
+    if    sy-subrc <> 0
+       or lv_msg   is not initial.
+      message lv_msg type 'I' display like 'E'.
+      return.
+    endif.
+
+    if ls_target-include is initial.
+      message |{ p_func } hedefte okunamadı: { ls_exception-msgstring }| type 'I' display like 'E'.
+      return.
+    endif.
+
     try.
         data(ls_funcinfo) = go_reader->read_funcinfo( p_func ).
-        copy_single_program( ls_funcinfo-include ).
+        copy_single_program( i_program = ls_funcinfo-include
+                             i_target  = ls_target-include ).
 
       catch cx_siw_resource_failure into data(lx_rf).
         message lx_rf type 'I' display like 'E'.
@@ -383,6 +417,17 @@ class lcl_main implementation.
 
     data ls_exception type siw_str_msg.
     data lv_msg       type text255.
+
+    " SIW_RFC_WRITE_STRU her nesneyi yapı olarak yazar; tablolar kopyalanmamalı
+    select single tabclass from dd02l
+      into @data(lv_tabclass)
+      where tabname  = @p_struc
+        and as4local = 'A'.
+
+    if sy-subrc <> 0 or lv_tabclass <> 'INTTAB'.
+      message |{ p_struc } aktif bir yapı değil| type 'I' display like 'E'.
+      return.
+    endif.
 
     try.
         go_reader->read_stru( exporting i_name           = p_struc
